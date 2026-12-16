@@ -3,8 +3,6 @@ import { Router, RouterLink, RouterOutlet } from '@angular/router';
 import { PkIcon } from 'ngx-pk-ui';
 import { ThemeService } from '../../services/theme.service';
 
-//https://superpck.github.io/ngx-pk-ui/pk-icon
-
 @Component({
   selector: 'app-layout',
   imports: [RouterOutlet, RouterLink, PkIcon],
