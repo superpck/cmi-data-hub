@@ -1766,6 +1766,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
   /** เปิดหน้าต่างแสดงข้อมูลทั้งหมดของรายการที่เลือก */
   showDetail(row: any): void {
     this.currentRow = row;
+    this.structure = Object.keys(row);
     this.modalDetail.set(true);
     this.cdr.markForCheck();
   }

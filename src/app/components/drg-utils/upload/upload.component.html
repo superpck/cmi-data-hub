@@ -220,7 +220,7 @@
                     </tr>
                   </thead>
                   <tbody>
-                    @for (row of paginatedDetail; track row.AN) {
+                    @for (row of paginatedDetail; track row) {
                     <tr>
                       <td class="border px-2 py-1">{{ row.HCODE }}</td>
                       <td class="border px-2 py-1">{{ row.AN }}</td>
@@ -1159,12 +1159,14 @@
     <table style="width: 99%;" class="text-sm">
       @for (fld of structure; track fld) {
       <tr>
-        <td class="text-right pr-2 text-gray-500 whitespace-nowrap w-40">{{ fld }}</td>
-        @if (!fld.includes('DATE')) {
-        <td class="whitespace-nowrap">{{ currentRow[fld] }}</td>
-        } @else {
-        <td class="whitespace-nowrap">{{ currentRow[fld] | pkDate:'d m yyyy':'full':'th':'BE' }}</td>
-        }
+        <th scope="row" class="text-right pr-2 text-gray-500 whitespace-nowrap w-40">{{ fld }}</th>
+        <td class="whitespace-nowrap">
+          @if (fld.startsWith('DATE')) {
+            {{ (currentRow[fld] | pkDate:'d m yyyy':'full':'th':'BE') || currentRow[fld] }}
+          } @else {
+            {{ currentRow[fld] }}
+          }
+        </td>
       </tr>
       }
     </table>

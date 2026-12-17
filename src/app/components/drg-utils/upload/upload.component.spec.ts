@@ -282,6 +282,49 @@ describe('UploadComponent detail summary', () => {
     }
   });
 
+  it('shows the fields and values of the selected row in the detail modal', async () => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    try {
+      const fixture = TestBed.createComponent(UploadComponent);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const instance = fixture.componentInstance;
+      instance.userInfo.set({ hcode: '01234' });
+      // จำลองข้อมูลจากหลายไฟล์ที่มีคอลัมน์ต่างกันและไม่มี AN
+      instance.dataList = [
+        { HCODE: '01234', HN: 'first', DATEADM: '2026-01-01', DATEIN1: '20260102', UPDATE: 'first update', FIELD_A: 'value A' },
+        { HCODE: '01234', HN: 'second', DATEADM: '2026-02-01', FIELD_B: 'value B' },
+      ];
+      fixture.detectChanges();
+      const buttons: NodeListOf<HTMLButtonElement> = fixture.nativeElement.querySelectorAll('button[aria-label="ดูรายละเอียด"]');
+      expect(buttons.length).toBe(2);
+
+      buttons[0].click();
+      fixture.detectChanges();
+      let table: HTMLTableElement = fixture.nativeElement.querySelector('pk-modal table');
+      expect(table.textContent).toContain('FIELD_A');
+      expect(table.textContent).toContain('value A');
+      expect(table.textContent).toContain('20260102');
+      expect(table.textContent).toContain('first update');
+      expect(table.textContent).not.toContain('FIELD_B');
+
+      instance.modalDetail.set(false);
+      fixture.detectChanges();
+      buttons[1].click();
+      fixture.detectChanges();
+      table = fixture.nativeElement.querySelector('pk-modal table');
+      expect(table.textContent).toContain('FIELD_B');
+      expect(table.textContent).toContain('value B');
+      expect(table.textContent).not.toContain('FIELD_A');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('exports all matching rows rather than only the current page', async () => {
     component.userInfo.set({ hcode: '01234' });
     // ใช้ 26 รายการเพื่อให้มีหน้าที่สอง และตรวจว่าค่าที่อาจเป็นสูตรถูกป้องกัน
