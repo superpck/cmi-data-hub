@@ -3,6 +3,7 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  computed,
   effect,
   ElementRef,
   inject,
@@ -12,7 +13,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { DecimalPipe } from '@angular/common';
+import { CommonModule, DecimalPipe } from '@angular/common';
 import {
   PkAlertService, PkDatePipe, PkExportButton, PkIcon, PkModal,
   PkModalBody, PkModalFooter, PkModalHeader,
@@ -24,10 +25,22 @@ import type { EChartsOption } from 'echarts';
 import { DrgsService } from '../../../services/drgs.service';
 import { MainService } from '../../../services/main.service';
 import { ExcelService } from '../../../services/excel.service';
+import { type CharacterIssue, findCharacterIssues } from './upload-validation';
+
+const problematicCharacters = /[\\\x00-\x08\x0B-\x0C\x0E-\x1F]/g;
+type IssueType = 'noDrg' | 'drgRw0' | 'invalidChar' | 'invalidHcode';
+
+const issueTitles: Record<IssueType, string> = {
+  noDrg: 'ไม่พบ DRG',
+  drgRw0: 'มี DRG แต่ RW = 0',
+  invalidChar: 'มีอักขระที่ต้องตรวจสอบ',
+  invalidHcode: 'HCODE ไม่ถูกต้อง',
+};
 
 @Component({
   selector: 'app-upload',
   imports: [
+    CommonModule,
     FormsModule, DecimalPipe, PkDatePipe,
     PkIcon, PkModal, PkModalHeader,
     PkModalBody, PkModalFooter, PkTabsModule,
@@ -52,8 +65,9 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
   private chartInstance: echarts.ECharts | null = null;
   private chartInstance2: echarts.ECharts | null = null;
 
+  /** ติดตามความพร้อมของข้อมูลและพื้นที่แสดงผลเพื่อสร้างกราฟในแท็บสรุป */
   constructor() {
-    // Effect to init charts when data and container are ready
+    // สร้างกราฟเมื่อข้อมูล พื้นที่แสดงผล และแท็บสรุปพร้อม
     effect(() => {
       const container = this.chartContainer()?.nativeElement;
       const container2 = this.chartContainer2()?.nativeElement;
@@ -79,9 +93,23 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
   uploadStatus = signal('');
   uploadError = signal('');
   uploadCompleted = signal(false);
+  lastUploadResult = signal<{ sent: number; skipped: number } | null>(null);
   modalDetail = signal(false);
   modalList = signal(false);
   modalDuplicateAN = signal(false);
+  readonly issueType = signal<IssueType>('noDrg');
+  readonly issueRows = signal<Record<string, unknown>[]>([]);
+  readonly issuePage = signal(1);
+  readonly issueExporting = signal(false);
+  /** ชื่อรายการตามประเภทข้อผิดพลาดที่เลือก */
+  readonly issueTitle = computed(() => issueTitles[this.issueType()]);
+  /** จำนวนหน้าของรายการข้อผิดพลาด โดยแสดงหน้าละ 25 รายการ */
+  readonly issueTotalPages = computed(() => Math.max(1, Math.ceil(this.issueRows().length / 25)));
+  /** รายการข้อผิดพลาดเฉพาะหน้าปัจจุบัน */
+  readonly paginatedIssueRows = computed(() => {
+    const start = (this.issuePage() - 1) * 25;
+    return this.issueRows().slice(start, start + 25);
+  });
   sendingRows = 100;
   appendMode = false;
   private processingFiles = 0;
@@ -215,13 +243,138 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
   readonly thMonthAbbr = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
     'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
 
+  /** คืนข้อมูลสรุปรายเดือนเฉพาะหน้าปัจจุบัน */
   get paginatedSummary(): any[] {
     const start = (this.currentPageSummary - 1) * +this.itemsPerPageSummary;
     return this.sumMonthly().slice(start, start + +this.itemsPerPageSummary);
   }
+  /** คำนวณจำนวนหน้าของข้อมูลสรุปรายเดือน */
   get totalPagesSummary(): number {
     return Math.ceil(this.sumMonthly().length / +this.itemsPerPageSummary);
   }
+  private detailSummaryCache?: {
+    list: any[];
+    length: number;
+    hcode: string;
+    hcode9: string;
+    value: {
+      total: number; noDrg: number; drgRw0: number; invalidChar: number;
+      invalidHcode: number | null; uploadable: number | null;
+    };
+  };
+  private readonly characterIssuesByRow = new WeakMap<object, CharacterIssue[]>();
+
+  /** ตรวจ DRG, RW, HCODE และอักขระที่ต้องตรวจสอบของข้อมูลแต่ละรายการ */
+  private getRowIssues(row: Record<string, unknown>, validHcodes: Set<string>) {
+    const noDrg = !row['DRG'];
+    const hcode = String(row['HCODE'] ?? '').trim();
+    return {
+      noDrg,
+      drgRw0: !noDrg && !(Number(row['RW']) > 0),
+      invalidHcode: validHcodes.size > 0 && !validHcodes.has(hcode),
+      characters: this.characterIssuesByRow.get(row) ?? findCharacterIssues(row),
+    };
+  }
+
+  /** รวบรวมรหัสหน่วยบริการที่ไม่ว่างจากข้อมูลผู้ใช้ */
+  private getValidHcodes(): Set<string> {
+    const user = this.userInfo();
+    return new Set([
+      String(user?.hcode ?? '').trim(),
+      String(user?.hcode9 ?? '').trim(),
+    ].filter(Boolean));
+  }
+
+  /** แปลงผลตรวจแต่ละรายการเป็นข้อความสำหรับแสดงผลและส่งออก */
+  rowIssueLabels(row: Record<string, unknown>): string[] {
+    const issues = this.getRowIssues(row, this.getValidHcodes());
+    const labels: string[] = [];
+    if (issues.noDrg) labels.push('ไม่พบ DRG');
+    if (issues.drgRw0) labels.push('มี DRG แต่ RW = 0');
+    if (issues.invalidHcode) labels.push('HCODE ไม่ถูกต้อง');
+    for (const issue of issues.characters) {
+      labels.push(`อักขระ ${issue.field}: ${issue.characters.join(', ')}`);
+    }
+    return labels;
+  }
+
+  /** กรองรายการตามประเภทข้อผิดพลาดและเปิดหน้าต่างแสดงผล */
+  showIssueList(type: IssueType, dialog: HTMLDialogElement): void {
+    const validHcodes = this.getValidHcodes();
+    const rows = this.dataList.filter(row => {
+      const issues = this.getRowIssues(row, validHcodes);
+      return type === 'invalidChar' ? issues.characters.length > 0 : issues[type];
+    });
+    if (!rows.length) return;
+    this.issueType.set(type);
+    this.issueRows.set(rows);
+    this.issuePage.set(1);
+    dialog.showModal();
+  }
+
+  /** ส่งออกรายการข้อผิดพลาดทุกหน้าเป็น CSV และป้องกันค่าที่อาจถูกตีความเป็นสูตร */
+  async exportIssueList(): Promise<void> {
+    this.issueExporting.set(true);
+    try {
+      /** เติมเครื่องหมายอัญประกาศเดี่ยวหน้าข้อความที่อาจถูกตีความเป็นสูตร */
+      const safeCsvText = (value: string): string =>
+        /^(?:[\t\r\n]|[\s\x00-\x1F]*[=+\-@])/.test(value) ? `'${value}` : value;
+      const headers = new Map<string, string>();
+      const usedHeaders = new Set(['ข้อผิดพลาดที่ตรวจพบ']);
+      for (const row of this.issueRows()) {
+        for (const key of Object.keys(row)) {
+          if (headers.has(key)) continue;
+          let header = safeCsvText(key);
+          while (usedHeaders.has(header)) header = `'${header}`;
+          headers.set(key, header);
+          usedHeaders.add(header);
+        }
+      }
+      const rows = this.issueRows().map(row => {
+        const values = Object.fromEntries(Object.entries(row).map(([key, value]) => [
+          headers.get(key)!,
+          typeof value === 'string' ? safeCsvText(value) : value,
+        ]));
+        return { ...values, 'ข้อผิดพลาดที่ตรวจพบ': this.rowIssueLabels(row).join('; ') };
+      });
+      await this.excel.exportAsExcelFile(rows, `upload_${this.issueType()}`, '', 'csv');
+    } catch (error) {
+      console.error('Failed to export issue list:', error);
+      this.toastr.error('ไม่สามารถส่งออกข้อมูลได้ กรุณาลองอีกครั้ง', 'ส่งออกไม่สำเร็จ');
+    } finally {
+      this.issueExporting.set(false);
+    }
+  }
+
+  /** สรุปจำนวนข้อผิดพลาด โดยใช้ผลเดิมเมื่ออ้างอิงรายการ จำนวนรายการ และรหัสหน่วยบริการไม่เปลี่ยน */
+  get detailSummary() {
+    const list = this.dataList;
+    const user = this.userInfo();
+    const hcode = String(user?.hcode ?? '').trim();
+    const hcode9 = String(user?.hcode9 ?? '').trim();
+    const cache = this.detailSummaryCache;
+    if (cache && cache.list === list && cache.length === list.length &&
+        cache.hcode === hcode && cache.hcode9 === hcode9) return cache.value;
+
+    const validHcodes = this.getValidHcodes();
+    const value = {
+      total: list.length, noDrg: 0, drgRw0: 0, invalidChar: 0,
+      invalidHcode: validHcodes.size > 0 ? 0 : null,
+      uploadable: validHcodes.size > 0 ? 0 : null,
+    };
+    for (const row of list) {
+      const issues = this.getRowIssues(row, validHcodes);
+      if (issues.noDrg) value.noDrg++;
+      if (issues.drgRw0) value.drgRw0++;
+      if (issues.characters.length) value.invalidChar++;
+      if (value.invalidHcode !== null && issues.invalidHcode) value.invalidHcode++;
+      if (value.uploadable !== null && !issues.invalidHcode && !issues.characters.length) value.uploadable++;
+    }
+    this.detailSummaryCache = { list, length: list.length, hcode, hcode9, value };
+    return value;
+  }
+
+  /** ค้นหารายการจาก HN, AN, DRG, PDX หรือ SDX */
   get filteredDetail(): any[] {
     if (!this.searchText) return this.dataList;
     const q = this.searchText.toLowerCase();
@@ -231,30 +384,37 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
       )
     );
   }
+  /** คืนรายการที่ผ่านการค้นหาเฉพาะหน้าปัจจุบัน */
   get paginatedDetail(): any[] {
     const start = (this.currentPageDetail - 1) * +this.itemsPerPageDetail;
     return this.filteredDetail.slice(start, start + +this.itemsPerPageDetail);
   }
+  /** คำนวณจำนวนหน้าของรายการที่ผ่านการค้นหา */
   get totalPagesDetail(): number {
     return Math.ceil(this.filteredDetail.length / +this.itemsPerPageDetail);
   }
+  /** คืนรายการในหน้าต่างรายละเอียดเฉพาะหน้าปัจจุบัน */
   get paginatedModal(): any[] {
     const start = (this.currentPageModal - 1) * +this.itemsPerPageModal;
     return this.dataShow.slice(start, start + +this.itemsPerPageModal);
   }
+  /** คำนวณจำนวนหน้าของรายการในหน้าต่างรายละเอียด */
   get totalPagesModal(): number {
     return Math.ceil(this.dataShow.length / +this.itemsPerPageModal);
   }
 
+  /** เปลี่ยนหน้าของตารางรายละเอียดเมื่อเลขหน้าอยู่ในช่วงที่ใช้ได้ */
   setPageDetail(page: number): void {
     if (page >= 1 && page <= this.totalPagesDetail) this.currentPageDetail = page;
     this.cdr.markForCheck();
   }
+  /** เปลี่ยนหน้าของรายการในหน้าต่างรายละเอียดเมื่อเลขหน้าอยู่ในช่วงที่ใช้ได้ */
   setPageModal(page: number): void {
     if (page >= 1 && page <= this.totalPagesModal) this.currentPageModal = page;
     this.cdr.markForCheck();
   }
 
+  /** โหลดข้อมูลผู้ใช้และตั้งค่า worker สำหรับประมวลผลไฟล์ CSV */
   async ngOnInit(): Promise<void> {
     const info = await this.mainService.decodeToken();
     this.userInfo.set(info ?? {});
@@ -262,12 +422,14 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     // Initialize Web Worker for CSV processing
     if (typeof Worker !== 'undefined') {
       this.worker = new Worker(new URL('./csv.worker', import.meta.url), { type: 'module' });
+      /** รวมผลจาก worker ตรวจข้อมูลซ้ำ และอัปเดตสถานะการอ่านไฟล์ */
       this.worker.onmessage = ({ data }) => {
         if (data.type === 'success') {
           this.processingFiles++;
           
           // Accumulate data from this file, skipping duplicates
-          for (const row of data.dataList) {
+          for (const [index, row] of data.dataList.entries()) {
+            this.characterIssuesByRow.set(row, data.characterIssues[index]);
             const an = row.AN;
             if (!an) {
               // No AN, add anyway
@@ -372,6 +534,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
           // Optional: show progress if needed
         }
       };
+      /** แจ้งข้อผิดพลาดเมื่อ worker ประมวลผลไม่สำเร็จ */
       this.worker.onerror = (error) => {
         console.error('Worker error:', error);
         this.loading.set(false);
@@ -383,51 +546,66 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
+  /** รอให้ effect สร้างกราฟเมื่อข้อมูลและพื้นที่แสดงผลพร้อม */
   ngAfterViewInit(): void {
     // Chart will be initialized when data is loaded
   }
 
+  /** หยุด worker เมื่อคอมโพเนนต์ถูกทำลาย */
   ngOnDestroy(): void {
     this.worker?.terminate();
   }
 
   /**
-   * Sanitize string value by replacing problematic characters with empty string
-   * - Replaces backslash (\) with empty string
-   * - Replaces ASCII control characters (< 32) except tab, CR, LF with empty string
+   * ลบแบ็กสแลชและอักขระควบคุม ASCII ยกเว้น tab, CR และ LF ก่อนส่งข้อมูล
+   * ค่าที่ไม่ใช่ข้อความจะถูกส่งคืนโดยไม่เปลี่ยนแปลง
    */
   private sanitizeValue(value: any): any {
     if (typeof value !== 'string') return value;
     
-    // Replace backslash with empty string
-    let sanitized = value.replace(/\\/g, '');
-    
-    // Replace ASCII control characters (0-31) except common whitespace
-    // Keep: tab(9), LF(10), CR(13)
-    // Replace: NULL(0) and other control chars
-    sanitized = sanitized.replace(/[\x00-\x08\x0B-\x0C\x0E-\x1F]/g, '');
-    
-    return sanitized;
+    return value.replace(problematicCharacters, '');
   }
 
+  /** ส่งเฉพาะรายการที่รหัสหน่วยบริการถูกต้องและไม่มีอักขระที่ต้องตรวจสอบ */
   async upload(item: any): Promise<void> {
-    const answer = await this.alert.confirm('ยืนยันการอัปโหลดข้อมูลไปยัง CMI Data Hub?');
-    console.log('User confirmation:', answer);
-    if (!answer) return;
-    
-    // alert('ยังไม่พร้อมใช้งาน');
-    this.toastr.info('กำลังส่งข้อมูลไปยังระบบ CMI Data Hub...', 'โปรดรอ');
-    // console.log('Uploading data for month:', item);
     if (this.dataList.length === 0) {
       this.alert.error('ไม่มีข้อมูลในหน้านี้');
       return;
     }
+    const dataList = this.dataList;
+    const originalCount = dataList.length;
+    const validHcodes = this.getValidHcodes();
+    if (!validHcodes.size) {
+      this.alert.error('ไม่พบรหัสหน่วยบริการของผู้ใช้ จึงไม่สามารถตรวจสอบข้อมูลก่อนส่งได้');
+      return;
+    }
+    const uploadableRows = dataList.filter(row => {
+      const issues = this.getRowIssues(row, validHcodes);
+      return !issues.invalidHcode && issues.characters.length === 0;
+    });
+    if (!uploadableRows.length) {
+      this.alert.error('ไม่มีข้อมูลที่ผ่านเงื่อนไขสำหรับส่ง กรุณาตรวจสอบ HCODE และอักขระที่ต้องตรวจสอบ');
+      return;
+    }
+    const skipped = originalCount - uploadableRows.length;
+    const answer = await this.alert.confirm(
+      `ยืนยันการส่งข้อมูล ${uploadableRows.length.toLocaleString()} รายการ โดยข้าม ${skipped.toLocaleString()} รายการ?`
+    );
+    if (!answer) return;
+    const currentHcodes = this.getValidHcodes();
+    if (this.dataList !== dataList || this.dataList.length !== originalCount ||
+        currentHcodes.size !== validHcodes.size || [...validHcodes].some(code => !currentHcodes.has(code))) {
+      this.alert.error('ข้อมูลหรือรหัสหน่วยบริการเปลี่ยนแปลง กรุณาตรวจสอบและยืนยันการส่งอีกครั้ง');
+      return;
+    }
+
+    this.toastr.info('กำลังส่งข้อมูลไปยังระบบ CMI Data Hub...', 'โปรดรอ');
     try {
       this.loading.set(true);
       this.uploadProgress.set(0);
       this.uploadStatus.set('กำลังเตรียมข้อมูล...');
       this.uploadError.set('');
-      let rows = JSON.parse(JSON.stringify(this.dataList));
+      const rows = JSON.parse(JSON.stringify(uploadableRows));
       const upd = dayjs().format('YYYY-MM-DD HH:mm:ss');
       const totalRows = rows.length;
       const timesSend = Math.ceil(rows.length / this.sendingRows);
@@ -467,7 +645,8 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
           return;
         }
       }
-      this.uploadStatus.set('อัปโหลดสำเร็จ!');
+      this.uploadStatus.set(`ส่งข้อมูลที่ผ่านเงื่อนไขสำเร็จ ${totalRows.toLocaleString()} รายการ (ข้าม ${skipped.toLocaleString()} รายการ)`);
+      this.lastUploadResult.set({ sent: totalRows, skipped });
       this.uploadCompleted.set(true);
       setTimeout(() => {
         this.uploadProgress.set(0);
@@ -486,10 +665,12 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     }
   }
 
+  /** เริ่มอ่านไฟล์ที่เลือกเป็นชุดข้อมูลใหม่ */
   fileUpload(event: Event): void {
     this.data = [];
     this.lineNo = 0;
     this.uploadCompleted.set(false);
+    this.lastUploadResult.set(null);
     this.uploadError.set('');
     this.appendMode = false;
     const input = event.target as HTMLInputElement;
@@ -507,6 +688,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     input.value = '';
   }
 
+  /** อ่านไฟล์ที่เลือกเพิ่มเติมจากข้อมูลเดิม */
   fileUploadAppend(event: Event): void {
     const input = event.target as HTMLInputElement;
     if (!input.files?.length) return;
@@ -523,6 +705,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     input.value = '';
   }
 
+  /** เปิดตัวเลือกไฟล์สำหรับเพิ่มข้อมูล */
   triggerAppendUpload(): void {
     const inputElement = this.fileUploadInput()?.nativeElement as HTMLInputElement;
     if (inputElement) {
@@ -530,6 +713,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     }
   }
 
+  /** เตรียมข้อมูลสะสมตามโหมดที่เลือกและส่งแต่ละไฟล์ให้ worker */
   private processFiles(files: File[], append: boolean): void {
     this.loading.set(true);
     
@@ -553,6 +737,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     }
   }
 
+  /** ล้างข้อมูล สถิติ กราฟ และสถานะข้อมูลซ้ำเมื่อไม่มีงานกำลังดำเนินการ */
   clearData(): void {
     if (this.loading()) return;
     
@@ -561,6 +746,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     this.data = [];
     this.lineNo = 0;
     this.uploadCompleted.set(false);
+    this.lastUploadResult.set(null);
     this.uploadError.set('');
     this.uploadStatus.set('');
     this.stats.set({
@@ -666,14 +852,17 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
+  /** รวมจำนวนรายการ AN ซ้ำที่ถูกข้ามทั้งหมด */
   get duplicateANsTotal(): number {
     return this.duplicateANs().reduce((sum, d) => sum + d.skippedCount, 0);
   }
 
+  /** เปิดหน้าต่างแสดงรายละเอียด AN ซ้ำ */
   showDuplicateModal(): void {
     this.modalDuplicateAN.set(true);
   }
 
+  /** คำนวณสถิติภาพรวมและสถิติรายกลุ่มโรคจากข้อมูลที่นำเข้า */
   calculateStats(): void {
     const totalCases = this.dataList.length;
     const totalAdjrw = this.dataList.reduce((sum, row) => sum + (+row.ADJRW || 0), 0);
@@ -725,7 +914,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
       }
     }
 
-    // Calculate Stroke statistics (ICD I60-I64)
+    /** ตรวจว่ารหัสวินิจฉัยอยู่ในกลุ่มโรคหลอดเลือดสมอง I60-I64 หรือไม่ */
     const isStroke = (icd: string): boolean => {
       if (!icd) return false;
       const code = icd.trim().toUpperCase();
@@ -745,7 +934,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     const strokeNoRefer = strokeCases.filter(row => !row.REFERIN || row.REFERIN.length !== 5).length;
     const strokeTotal = strokeCases.length;
 
-    // Calculate Stroke with rtPA by time intervals (cumulative)
+    /** หาเวลาจากการรับไว้รักษาถึงหัตถการ rtPA รหัส 9910 เป็นชั่วโมง */
     const getRtpaHours = (row: any): number | null => {
       for (let i = 1; i <= 20; i++) {
         if (row[`PROC${i}`] === '9910') {
@@ -809,7 +998,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     const strokeCasesWithAdjrw = strokeCases.filter(row => +row.ADJRW > 0).length;
     const strokeCmi = strokeCasesWithAdjrw > 0 ? strokeTotalAdjrw / strokeCasesWithAdjrw : 0;
 
-    // Calculate Appendicitis statistics (ICD K35-K37)
+    /** ตรวจว่ารหัสวินิจฉัยอยู่ในกลุ่มไส้ติ่งอักเสบ K35-K37 หรือไม่ */
     const isAppendicitis = (icd: string): boolean => {
       if (!icd) return false;
       const code = icd.trim().toUpperCase();
@@ -824,6 +1013,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
       return false;
     });
 
+    /** ตรวจหาการผ่าตัดไส้ติ่งและจัดช่วงเวลาตั้งแต่รับไว้รักษาถึงการผ่าตัด */
     const hasSurgery = (row: any): { hasProc: boolean; timeCategory: string } => {
       let hasProc = false;
       let timeCategory = '';
@@ -890,7 +1080,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     const appendicitisCasesWithAdjrw = appendicitisCases.filter(row => +row.ADJRW > 0).length;
     const appendicitisCmi = appendicitisCasesWithAdjrw > 0 ? appendicitisTotalAdjrw / appendicitisCasesWithAdjrw : 0;
 
-    // Calculate Delivery statistics
+    /** ตรวจรหัสวินิจฉัยหลักและรองว่าอยู่ในกลุ่มการคลอดหรือไม่ */
     const isDelivery = (row: any): boolean => {
       // Check PDX
       if (row.PDX) {
@@ -934,6 +1124,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     }).length;
 
     const deliveryCesareanEmergency = deliveryCases.filter(row => {
+      /** ตรวจรหัสการผ่าคลอดฉุกเฉิน O82.1 หรือ O821 */
       const checkCode = (code: string): boolean => {
         if (!code) return false;
         const c = code.trim().toUpperCase();
@@ -955,6 +1146,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
 
     // Calculate delivery outcome statistics (Z37.x)
     const deliverySingleLive = deliveryCases.filter(row => {
+      /** ตรวจรหัสผลการคลอดทารกเดี่ยวมีชีพ Z37.0 หรือ Z370 */
       const checkCode = (code: string): boolean => {
         if (!code) return false;
         const c = code.trim().toUpperCase();
@@ -968,6 +1160,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     }).length;
 
     const deliverySingleStillbirth = deliveryCases.filter(row => {
+      /** ตรวจรหัสผลการคลอดทารกเดี่ยวตายคลอด Z37.1 หรือ Z371 */
       const checkCode = (code: string): boolean => {
         if (!code) return false;
         const c = code.trim().toUpperCase();
@@ -981,6 +1174,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     }).length;
 
     const deliveryTwinsBothLive = deliveryCases.filter(row => {
+      /** ตรวจรหัสผลการคลอดแฝดมีชีพทั้งคู่ Z37.2 หรือ Z372 */
       const checkCode = (code: string): boolean => {
         if (!code) return false;
         const c = code.trim().toUpperCase();
@@ -994,6 +1188,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     }).length;
 
     const deliveryTwinsOneLiveOneStillbirth = deliveryCases.filter(row => {
+      /** ตรวจรหัสผลการคลอดแฝดมีชีพหนึ่งรายและตายคลอดหนึ่งราย Z37.3 หรือ Z373 */
       const checkCode = (code: string): boolean => {
         if (!code) return false;
         const c = code.trim().toUpperCase();
@@ -1025,7 +1220,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
       const discht = String(row.DISCHT || '').trim();
       if (discht !== '8' && discht !== '9') return false;
 
-      // Check maternal death ICD codes
+      /** ตรวจรหัสวินิจฉัยที่ใช้จัดกลุ่มการเสียชีวิตของมารดา */
       const isMaternalDeathCode = (code: string): boolean => {
         if (!code) return false;
         const c = code.trim().toUpperCase();
@@ -1051,8 +1246,9 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
       return false;
     }).length;
 
-    // Calculate Sepsis statistics (A40, A41)
+    /** ตรวจรหัสวินิจฉัยหลักและรองว่าอยู่ในกลุ่มภาวะติดเชื้อในกระแสเลือดหรือไม่ */
     const isSepsis = (row: any): boolean => {
+      /** ตรวจรหัส A40 หรือ A41 */
       const checkCode = (code: string): boolean => {
         if (!code) return false;
         const c = code.trim().toUpperCase();
@@ -1087,8 +1283,9 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     const sepsisCasesWithAdjrw = sepsisCases.filter(row => +row.ADJRW > 0).length;
     const sepsisCmi = sepsisCasesWithAdjrw > 0 ? sepsisTotalAdjrw / sepsisCasesWithAdjrw : 0;
 
-    // Calculate AMI statistics (I21-I22)
+    /** ตรวจรหัสวินิจฉัยหลักและรองว่าอยู่ในกลุ่มกล้ามเนื้อหัวใจตายเฉียบพลันหรือไม่ */
     const isAMI = (row: any): boolean => {
+      /** ตรวจรหัส I21 หรือ I22 */
       const checkCode = (code: string): boolean => {
         if (!code) return false;
         const c = code.trim().toUpperCase();
@@ -1103,6 +1300,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
       return false;
     };
 
+    /** ตรวจว่ามีรหัสหัตถการขยายหลอดเลือดหัวใจ PCI หรือไม่ */
     const hasPCI = (row: any): boolean => {
       const pciCodes = ['3601', '3602', '3605', '3606', '3607', '3609'];
       for (let i = 1; i <= 20; i++) {
@@ -1112,6 +1310,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
       return false;
     };
 
+    /** ตรวจว่ามีรหัสหัตถการผ่าตัดทำทางเบี่ยงหลอดเลือดหัวใจ CABG หรือไม่ */
     const hasCABG = (row: any): boolean => {
       for (let i = 1; i <= 20; i++) {
         const proc = row[`PROC${i}`];
@@ -1156,8 +1355,9 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     const amiCasesWithAdjrw = amiCases.filter(row => +row.ADJRW > 0).length;
     const amiCmi = amiCasesWithAdjrw > 0 ? amiTotalAdjrw / amiCasesWithAdjrw : 0;
 
-    // Calculate Hip Fracture statistics (S720-S722) in elderly (age 60+)
+    /** ตรวจรหัสวินิจฉัยหลักและรองว่าอยู่ในกลุ่มกระดูกสะโพกหักหรือไม่ */
     const isHipFracture = (row: any): boolean => {
+      /** ตรวจรหัส S720-S722 */
       const checkCode = (code: string): boolean => {
         if (!code) return false;
         const c = code.trim().toUpperCase();
@@ -1172,6 +1372,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
       return false;
     };
 
+    /** ตรวจหาการผ่าตัดสะโพกและเวลาตั้งแต่รับไว้รักษาถึงการผ่าตัด */
     const hasHipSurgery = (row: any): { hasProc: boolean; hoursToSurgery: number | null } => {
       const surgeryProcs = ['8151', '8152', '7935', '7805'];
       
@@ -1336,6 +1537,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     });
   }
 
+  /** เตรียมจำนวนราย ผลรวม AdjRW, CMI และค่ารักษา แยกตามสถานะการส่งต่อ */
   prepareChartData(): void {
     // Group by REFERIN
     const groups: { [key: string]: any[] } = {
@@ -1370,6 +1572,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     // Chart will be initialized by effect
   }
 
+  /** สร้างกราฟสรุปข้อมูลแยกตามสถานะการส่งต่อจากข้อมูลที่เตรียมไว้ */
   initChart(): void {
     const container = this.chartContainer()?.nativeElement;
     if (!container || !this.chartData()) return;
@@ -1448,6 +1651,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     this.chartInstance.setOption(option);
   }
 
+  /** เตรียมข้อมูล 20 หน่วยบริการที่ส่งต่อผู้ป่วยมามากที่สุด */
   prepareReferInChartData(): void {
     // Group by REFERIN (hospital code)
     const referInMap: { [key: string]: any[] } = {};
@@ -1480,6 +1684,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     this.referInChartData.set(chartData);
   }
 
+  /** สร้างกราฟแสดงจำนวนรายและผลรวม AdjRW แยกตามหน่วยบริการที่ส่งต่อ */
   initReferInChart(): void {
     const container = this.chartContainer2()?.nativeElement;
     if (!container || !this.referInChartData()) return;
@@ -1499,6 +1704,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
       tooltip: {
         trigger: 'axis',
         axisPointer: { type: 'shadow' },
+        /** จัดรูปแบบรายละเอียดจำนวนรายและ AdjRW ในคำอธิบายกราฟ */
         formatter: (params: any) => {
           const data = params[0];
           return `<strong>${data.name}</strong><br/>
@@ -1557,12 +1763,14 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     this.chartInstance2.setOption(option);
   }
 
+  /** เปิดหน้าต่างแสดงข้อมูลทั้งหมดของรายการที่เลือก */
   showDetail(row: any): void {
     this.currentRow = row;
     this.modalDetail.set(true);
     this.cdr.markForCheck();
   }
 
+  /** กรองและเปิดรายการ AdjRW เป็นศูนย์ รับส่งต่อ หรือเสียชีวิตตามเดือนที่เลือก */
   showList(type: string, monthly: string): void {
     this.currentShow = type;
     this.dataShow = [];
@@ -1582,6 +1790,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
+  /** ส่งออกข้อมูลตามเดือนหรือรายการที่เปิดอยู่ พร้อมต่อท้ายชื่อไฟล์ด้วยวันเวลา */
   async onExport(type: string, monthly: string): Promise<void> {
     this.loading.set(true);
     const data =
@@ -1593,6 +1802,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
+  /** ส่งออกข้อมูลผู้ป่วยทั้งหมดพร้อมต่อท้ายชื่อไฟล์ด้วยวันเวลา */
   async onExportAll(): Promise<void> {
     this.loading.set(true);
     await this.excel.exportAsExcelFile(this.dataList, 'cmi', '_' + dayjs().format('YYYYMMDD_HHmmss'));
@@ -1600,6 +1810,7 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
+  /** ส่งออกข้อมูลสรุปรายเดือนพร้อมต่อท้ายชื่อไฟล์ด้วยวันเวลา */
   async onExportSummary(): Promise<void> {
     this.loading.set(true);
     await this.excel.exportAsExcelFile(this.sumMonthly(), 'cmi_monthly', '_' + dayjs().format('YYYYMMDD_HHmmss'));

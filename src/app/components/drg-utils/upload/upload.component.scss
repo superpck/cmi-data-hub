@@ -11,6 +11,10 @@ table {
   }
 }
 
+.issue-dialog::backdrop {
+  background: rgb(0 0 0 / 50%);
+}
+
 .tab-active {
   border: 1px solid rgb(216, 216, 216);
   border-bottom: 4px solid rgb(171, 169, 169);

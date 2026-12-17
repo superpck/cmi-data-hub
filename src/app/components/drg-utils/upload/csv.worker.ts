@@ -2,6 +2,7 @@
 
 // Import dayjs for date processing (must be available in worker context)
 import dayjs from 'dayjs';
+import { type CharacterIssue, findCharacterIssues, parseCsvRows } from './upload-validation';
 
 interface WorkerMessage {
   type: 'parse';
@@ -11,6 +12,7 @@ interface WorkerMessage {
 interface WorkerResult {
   type: 'success' | 'error' | 'progress';
   dataList?: any[];
+  characterIssues?: CharacterIssue[][];
   sumMonthly?: any[];
   lineNo?: number;
   error?: string;
@@ -32,23 +34,27 @@ function parseCSVFile(file: File): void {
   reader.onload = () => {
     try {
       const text = reader.result as string;
-      const lines = text.replace(/\n/g, '').split(/\r/);
+      const lines = parseCsvRows(text);
       const lineNo = lines.length;
 
       // Parse CSV data
-      const structure = lines[0].toUpperCase().split(',');
+      const structure = (lines[0] ?? []).map(field => field.toUpperCase());
       const dataList: any[] = [];
+      const characterIssues: CharacterIssue[][] = [];
       const sumMonthly: any[] = [];
 
       for (let i = 1; i < lines.length; i++) {
-        const aLine = lines[i].replace(/"/g, '').split(',');
+        const aLine = lines[i];
         if (!aLine || aLine[0] === '') continue;
 
         let nColumn = -1;
         const row: any = {};
+        const rawRow: Record<string, string | undefined> = {};
         for (const fld of structure) {
           nColumn++;
-          row[fld] = aLine[nColumn];
+          const fieldName = Object.hasOwn(rawRow, fld) ? `${fld} (คอลัมน์ที่ ${nColumn + 1})` : fld;
+          rawRow[fieldName] = aLine[nColumn];
+          row[fld] = aLine[nColumn]?.replace(/"/g, '');
           if (['DATEADM', 'DATEDSC'].includes(fld)) {
             row[fld] = dayjs(row[fld]).format('YYYY-MM-DD');
           }
@@ -59,6 +65,10 @@ function parseCSVFile(file: File): void {
             row[fld] = row[fld].replace(/-/g, '');
           }
         }
+        for (let column = structure.length; column < aLine.length; column++) {
+          rawRow[`คอลัมน์ที่ ${column + 1} (ไม่มีชื่อ)`] = aLine[column];
+        }
+        characterIssues.push(findCharacterIssues(rawRow));
         row.RW = +row.RW;
         row.ADJRW = +row.ADJRW;
         row.DISCHS = +row.DISCHS;
@@ -137,6 +147,7 @@ function parseCSVFile(file: File): void {
       postMessage({
         type: 'success',
         dataList: processedDataList,
+        characterIssues,
         sumMonthly: sortedSumMonthly,
         lineNo
       } as WorkerResult);
