@@ -1,7 +1,7 @@
 {
   "name": "cmi-data-hub",
-  "version": "5.0.2",
-  "subVersion": "2026.07.17-1",
+  "version": "5.1.0",
+  "subVersion": "2026.12.18-1",
   "description": "ระบบข้อมูล CMI กลางกระทรวงสาธารณสุข",
   "scripts": {
     "ng": "ng",

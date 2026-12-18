@@ -65,6 +65,9 @@ export class UploadComponent implements OnInit, AfterViewInit, OnDestroy {
   private chartInstance: echarts.ECharts | null = null;
   private chartInstance2: echarts.ECharts | null = null;
 
+  protected dateNow = dayjs().format('YYYY-MM-DD');
+  protected startRelease = "2027-01-01";
+
   /** ติดตามความพร้อมของข้อมูลและพื้นที่แสดงผลเพื่อสร้างกราฟในแท็บสรุป */
   constructor() {
     // สร้างกราฟเมื่อข้อมูล พื้นที่แสดงผล และแท็บสรุปพร้อม

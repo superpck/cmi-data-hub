@@ -14,10 +14,17 @@
   <div class="m-2 pb-4">
     <!-- header -->
     <div class="px-2">
+      @if(dateNow < startRelease) {
       <div class="text-red-500 text-lg my-4 font-bold">
         ระบบนี้ยังอยู่ในช่วงทดสอบ หากมีการ click 'ส่งข้อมูลไปยัง CMI@MOPH' ระบบจะบันทึกลงในตารางทดสอบเท่านั้น
+        <p class="underline text-2xl pk-font-prompt font-semibold">เริ่มใช้จริงวันที่ 1 มกราคม 2570</p>
       </div>
-      <p class="text-gray-700 text-sm">กรุณาเลือกแฟ้มข้อมูล csv ผู้ป่วยในที่ export จากโปรแกรม DRG Index เท่านั้น</p>
+      }
+      <div class="text-gray-700 text-lg my-2">
+        กรุณาเลือกแฟ้มข้อมูล csv ผู้ป่วยในที่ export จาก
+        <span class="text-red-600 underline font-bold">โปรแกรม DRG Index</span>
+        เท่านั้น
+      </div>
       <p class="text-blue-600 text-sm mt-1">
         <pk-icon iconSet="google" name="info" [size]="14" class="inline" />
         สามารถเลือกหลายไฟล์พร้อมกันได้ (กด Ctrl/Cmd + Click) หรือใช้ปุ่ม "อ่านไฟล์เพิ่ม" เพื่อเพิ่มข้อมูลจากไฟล์อื่น
@@ -113,8 +120,9 @@
     <pk-tabs customClass="mt-2 mb-4 pk-font-bai-jamjuree">
       <pk-tab [active]="activeTab() === 'upload'">
         <pk-tab-title (tabClick)="activeTab.set('upload')">
-          <div class="flex items-center text-lg pk-font-mitr gap-1 text-blue-600" pkTooltip="ข้อมูลผู้ป่วยในราย case จากข้อมูลที่ Upload"
-            pkTooltipType="secondary" pkTooltipPosition="bottom">
+          <div class="flex items-center text-lg pk-font-mitr gap-1 text-blue-600"
+            pkTooltip="ข้อมูลผู้ป่วยในราย case จากข้อมูลที่ Upload" pkTooltipType="secondary"
+            pkTooltipPosition="bottom">
             <pk-icon iconSet="google" name="folder_open" [size]="18"></pk-icon>
             <span>ทะเบียนผู้ป่วยใน ({{dataList.length | number}})</span>
           </div>
@@ -128,39 +136,50 @@
                 <dt class="text-gray-600">ข้อมูลทั้งหมด</dt>
                 <dd class="text-lg font-semibold text-gray-800">{{ summary.total | number }}</dd>
               </div>
-              <div class="p-2 border rounded" [class]="summary.noDrg > 0 ? 'border-red-300 bg-red-50' : 'border-gray-200 bg-slate-50'">
+              <div class="p-2 border rounded"
+                [class]="summary.noDrg > 0 ? 'border-red-300 bg-red-50' : 'border-gray-200 bg-slate-50'">
                 <dt class="text-gray-600">ไม่พบ DRG</dt>
                 <dd class="text-lg font-semibold" [class]="summary.noDrg > 0 ? 'text-red-700' : 'text-gray-800'">
                   <button type="button" (click)="showIssueList('noDrg', issueDialog)" [disabled]="summary.noDrg === 0"
                     [attr.aria-label]="'ดูรายการไม่พบ DRG ' + summary.noDrg + ' รายการ'"
-                    class="enabled:underline enabled:cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">{{ summary.noDrg | number }}</button>
+                    class="enabled:underline enabled:cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">{{
+                    summary.noDrg | number }}</button>
                 </dd>
               </div>
-              <div class="p-2 border rounded" [class]="summary.drgRw0 > 0 ? 'border-orange-300 bg-orange-50' : 'border-gray-200 bg-slate-50'">
+              <div class="p-2 border rounded"
+                [class]="summary.drgRw0 > 0 ? 'border-orange-300 bg-orange-50' : 'border-gray-200 bg-slate-50'">
                 <dt class="text-gray-600">มี DRG แต่ RW = 0</dt>
                 <dd class="text-lg font-semibold" [class]="summary.drgRw0 > 0 ? 'text-orange-700' : 'text-gray-800'">
                   <button type="button" (click)="showIssueList('drgRw0', issueDialog)" [disabled]="summary.drgRw0 === 0"
                     [attr.aria-label]="'ดูรายการมี DRG แต่ RW เท่ากับ 0 จำนวน ' + summary.drgRw0 + ' รายการ'"
-                    class="enabled:underline enabled:cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">{{ summary.drgRw0 | number }}</button>
+                    class="enabled:underline enabled:cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">{{
+                    summary.drgRw0 | number }}</button>
                 </dd>
               </div>
-              <div class="p-2 border rounded" [class]="summary.invalidChar > 0 ? 'border-red-300 bg-red-50' : 'border-gray-200 bg-slate-50'">
+              <div class="p-2 border rounded"
+                [class]="summary.invalidChar > 0 ? 'border-red-300 bg-red-50' : 'border-gray-200 bg-slate-50'">
                 <dt class="text-gray-600">มีอักขระที่ต้องตรวจสอบ (', ", \ และ control characters)</dt>
                 <dd class="text-lg font-semibold" [class]="summary.invalidChar > 0 ? 'text-red-700' : 'text-gray-800'">
-                  <button type="button" (click)="showIssueList('invalidChar', issueDialog)" [disabled]="summary.invalidChar === 0"
+                  <button type="button" (click)="showIssueList('invalidChar', issueDialog)"
+                    [disabled]="summary.invalidChar === 0"
                     [attr.aria-label]="'ดูรายการที่มีอักขระต้องตรวจสอบ ' + summary.invalidChar + ' รายการ'"
-                    class="enabled:underline enabled:cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">{{ summary.invalidChar | number }}</button>
+                    class="enabled:underline enabled:cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">{{
+                    summary.invalidChar | number }}</button>
                 </dd>
               </div>
-              <div class="p-2 border rounded" [class]="summary.invalidHcode !== null && summary.invalidHcode > 0 ? 'border-red-300 bg-red-50' : 'border-gray-200 bg-slate-50'">
+              <div class="p-2 border rounded"
+                [class]="summary.invalidHcode !== null && summary.invalidHcode > 0 ? 'border-red-300 bg-red-50' : 'border-gray-200 bg-slate-50'">
                 <dt class="text-gray-600">HCODE ไม่ถูกต้อง</dt>
-                <dd class="text-lg font-semibold" [class]="summary.invalidHcode !== null && summary.invalidHcode > 0 ? 'text-red-700' : 'text-gray-800'">
+                <dd class="text-lg font-semibold"
+                  [class]="summary.invalidHcode !== null && summary.invalidHcode > 0 ? 'text-red-700' : 'text-gray-800'">
                   @if (summary.invalidHcode === null) {
-                    <span class="text-sm">ไม่พบรหัสหน่วยบริการผู้ใช้</span>
+                  <span class="text-sm">ไม่พบรหัสหน่วยบริการผู้ใช้</span>
                   } @else {
-                    <button type="button" (click)="showIssueList('invalidHcode', issueDialog)" [disabled]="summary.invalidHcode === 0"
-                      [attr.aria-label]="'ดูรายการ HCODE ไม่ถูกต้อง ' + summary.invalidHcode + ' รายการ'"
-                      class="enabled:underline enabled:cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">{{ summary.invalidHcode | number }}</button>
+                  <button type="button" (click)="showIssueList('invalidHcode', issueDialog)"
+                    [disabled]="summary.invalidHcode === 0"
+                    [attr.aria-label]="'ดูรายการ HCODE ไม่ถูกต้อง ' + summary.invalidHcode + ' รายการ'"
+                    class="enabled:underline enabled:cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">{{
+                    summary.invalidHcode | number }}</button>
                   }
                 </dd>
               </div>
@@ -182,15 +201,15 @@
                     <p>ส่งข้อมูลทั้งหมด ยกเว้นรายการที่ HCODE ไม่ตรงหรือมีอักขระที่ต้องตรวจสอบ
                       โดยรายการที่มีข้อผิดพลาด DRG เช่น ไม่พบ DRG หรือ RW = 0 ยังส่งได้</p>
                     @if (summary.uploadable === null) {
-                      <p class="font-semibold text-red-700">ไม่พบรหัสหน่วยบริการผู้ใช้ จึงไม่สามารถส่งข้อมูลได้</p>
+                    <p class="font-semibold text-red-700">ไม่พบรหัสหน่วยบริการผู้ใช้ จึงไม่สามารถส่งข้อมูลได้</p>
                     } @else {
-                      <p aria-live="polite">
-                        ส่งได้ {{ summary.uploadable | number }} รายการ
-                        · ข้าม {{ summary.total - summary.uploadable | number }} รายการ
-                      </p>
+                    <p aria-live="polite">
+                      ส่งได้ {{ summary.uploadable | number }} รายการ
+                      · ข้าม {{ summary.total - summary.uploadable | number }} รายการ
+                    </p>
                     }
                     @if (lastUploadResult(); as result) {
-                      <p>ส่งครั้งล่าสุด {{ result.sent | number }} รายการ · ข้าม {{ result.skipped | number }} รายการ</p>
+                    <p>ส่งครั้งล่าสุด {{ result.sent | number }} รายการ · ข้าม {{ result.skipped | number }} รายการ</p>
                     }
                   </div>
                 </div>
@@ -259,13 +278,13 @@
                       <td class="border px-2 py-1">
                         @let issues = rowIssueLabels(row);
                         @if (issues.length) {
-                          <ul class="text-red-700">
-                            @for (issue of issues; track $index) {
-                              <li>{{ issue }}</li>
-                            }
-                          </ul>
+                        <ul class="text-red-700">
+                          @for (issue of issues; track $index) {
+                          <li>{{ issue }}</li>
+                          }
+                        </ul>
                         } @else {
-                          <span>—</span>
+                        <span>—</span>
                         }
                       </td>
                       <td class="border px-2 py-1">
@@ -308,8 +327,8 @@
 
       <pk-tab [active]="activeTab() === 'summary'">
         <pk-tab-title (tabClick)="activeTab.set('summary')">
-          <div class="flex items-center text-lg pk-font-mitr gap-1 text-blue-600" pkTooltip="สรุปรายงานเชิงคุณภาพ" pkTooltipType="secondary"
-            pkTooltipPosition="bottom">
+          <div class="flex items-center text-lg pk-font-mitr gap-1 text-blue-600" pkTooltip="สรุปรายงานเชิงคุณภาพ"
+            pkTooltipType="secondary" pkTooltipPosition="bottom">
             <pk-icon iconSet="google" name="analytics" [size]="18"></pk-icon>
             <span>สรุปข้อมูลที่ Upload</span>
           </div>
@@ -1080,7 +1099,7 @@
           </div>
         </pk-tab-body>
       </pk-tab>
-      
+
     </pk-tabs>
     }
   </div>
@@ -1108,23 +1127,23 @@
         </thead>
         <tbody>
           @for (row of paginatedIssueRows(); track $index) {
-            <tr>
-              <td class="px-2 py-1">{{ row['HCODE'] }}</td>
-              <td class="px-2 py-1">{{ row['AN'] }}</td>
-              <td class="px-2 py-1">{{ row['HN'] }}</td>
-              <td class="px-2 py-1">{{ row['DATEADM'] }}</td>
-              <td class="px-2 py-1">{{ row['DATEDSC'] }}</td>
-              <td class="px-2 py-1">{{ row['PDX'] }}</td>
-              <td class="px-2 py-1">{{ row['DRG'] }}</td>
-              <td class="px-2 py-1">{{ row['RW'] }}</td>
-              <td class="px-2 py-1 text-red-700">
-                <ul>
-                  @for (issue of rowIssueLabels(row); track $index) {
-                    <li>{{ issue }}</li>
-                  }
-                </ul>
-              </td>
-            </tr>
+          <tr>
+            <td class="px-2 py-1">{{ row['HCODE'] }}</td>
+            <td class="px-2 py-1">{{ row['AN'] }}</td>
+            <td class="px-2 py-1">{{ row['HN'] }}</td>
+            <td class="px-2 py-1">{{ row['DATEADM'] }}</td>
+            <td class="px-2 py-1">{{ row['DATEDSC'] }}</td>
+            <td class="px-2 py-1">{{ row['PDX'] }}</td>
+            <td class="px-2 py-1">{{ row['DRG'] }}</td>
+            <td class="px-2 py-1">{{ row['RW'] }}</td>
+            <td class="px-2 py-1 text-red-700">
+              <ul>
+                @for (issue of rowIssueLabels(row); track $index) {
+                <li>{{ issue }}</li>
+                }
+              </ul>
+            </td>
+          </tr>
           }
         </tbody>
       </table>
@@ -1144,7 +1163,8 @@
           class="rounded border border-gray-400 px-3 py-1 hover:bg-gray-100">ปิด</button>
       </div>
     </div>
-    <p class="text-xs text-gray-700">CSV มีทุกคอลัมน์ของรายการที่เลือก โดยเติม ' หน้าค่าที่อาจเป็นสูตรเพื่อความปลอดภัย</p>
+    <p class="text-xs text-gray-700">CSV มีทุกคอลัมน์ของรายการที่เลือก โดยเติม ' หน้าค่าที่อาจเป็นสูตรเพื่อความปลอดภัย
+    </p>
   </div>
 </dialog>
 
@@ -1162,9 +1182,9 @@
         <th scope="row" class="text-right pr-2 text-gray-500 whitespace-nowrap w-40">{{ fld }}</th>
         <td class="whitespace-nowrap">
           @if (fld.startsWith('DATE')) {
-            {{ (currentRow[fld] | pkDate:'d m yyyy':'full':'th':'BE') || currentRow[fld] }}
+          {{ (currentRow[fld] | pkDate:'d m yyyy':'full':'th':'BE') || currentRow[fld] }}
           } @else {
-            {{ currentRow[fld] }}
+          {{ currentRow[fld] }}
           }
         </td>
       </tr>
